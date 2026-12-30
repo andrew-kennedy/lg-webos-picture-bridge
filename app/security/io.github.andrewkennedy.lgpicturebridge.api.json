@@ -4,6 +4,7 @@
     "io.github.andrewkennedy.lgpicturebridge.service/profiles",
     "io.github.andrewkennedy.lgpicturebridge.service/configure",
     "io.github.andrewkennedy.lgpicturebridge.service/setCecGuard",
+    "io.github.andrewkennedy.lgpicturebridge.service/setDolbyPopupGuard",
     "io.github.andrewkennedy.lgpicturebridge.service/refreshReporting",
     "io.github.andrewkennedy.lgpicturebridge.service/testWebhook"
   ]

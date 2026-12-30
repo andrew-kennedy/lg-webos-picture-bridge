@@ -135,7 +135,8 @@ function start(service, dependencies) {
         if (epoch !== mqttGeneration) return;
         health.mqtt = state;
         saveHealth();
-      }, {applyPolicy: applyPolicy, cecGuard: injected.cecGuard, service: service, enqueueSetting: enqueueSetting,
+      }, {applyPolicy: applyPolicy, cecGuard: injected.cecGuard, dolbyPopupGuard: injected.dolbyPopupGuard,
+        service: service, enqueueSetting: enqueueSetting,
         profileEngine:profileManager,settingsMonitor:settingsMonitor});
       mqttPublisher.picture(currentPictureContext);
       mqttPublisher.signal(currentSignal);

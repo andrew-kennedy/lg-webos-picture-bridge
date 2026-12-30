@@ -4,6 +4,7 @@ var crypto = require('crypto');
 var mqtt = require('./mqtt-client');
 var mqttCommands = require('./mqtt-commands');
 var mqttCec = require('./mqtt-cec');
+var mqttDolbyPopup = require('./mqtt-dolby-popup');
 var mqttCecDevices = require('./mqtt-cec-devices');
 var cecInventory = require('./cec-inventory');
 var mqttSettings = require('./mqtt-settings');
@@ -113,6 +114,12 @@ function create(config, onHealth, dependencies) {
       return online && !stopped ? client.publish(base + '/cec/state', JSON.stringify(status), false) : false;
     }
   }) : null;
+  var dolbyPopup = settings.commands_enabled && deps.dolbyPopupGuard ? mqttDolbyPopup.create({
+    topic: base + '/dolby_popup/command', guard: deps.dolbyPopupGuard,
+    publish: function (status) {
+      return online && !stopped ? client.publish(base + '/dolby_popup/state', JSON.stringify(status), false) : false;
+    }
+  }) : null;
   // CEC source power (0.29.0): LG's CEC device list, one subscription shared with
   // the CEC filter status.
   var cecDevices = deps.service ? mqttCecDevices.create({config: config, id: id, base: base,
@@ -154,7 +161,9 @@ function create(config, onHealth, dependencies) {
     onHealth({state: state, last_error: error || null, state_topic: base + '/state',
       last_published_at: lastPublished, commands_enabled: Boolean(commands),
       commands_ready: Boolean(commands && commands.status().ready),
-      cec_commands_enabled: Boolean(cec), cec_commands_ready: Boolean(cec && cec.status().ready)});
+      cec_commands_enabled: Boolean(cec), cec_commands_ready: Boolean(cec && cec.status().ready),
+      dolby_popup_commands_enabled: Boolean(dolbyPopup),
+      dolby_popup_commands_ready: Boolean(dolbyPopup && dolbyPopup.status().ready)});
   }
 
   function publish() {
@@ -171,6 +180,7 @@ function create(config, onHealth, dependencies) {
     }
     if (commands && commands.status().ready && !commands.publish()) submitted = false;
     if (cec && !cec.publish()) submitted = false;
+    if (dolbyPopup && !dolbyPopup.publish()) submitted = false;
     if (cecDevices && !cecDevices.publish()) submitted = false;
     if (controls && !controls.publish()) submitted = false;
     if (profiles && !profiles.publish()) submitted = false;
@@ -223,6 +233,7 @@ function create(config, onHealth, dependencies) {
     online = true;
     if (commands) { commands.connect(); client.subscribe(base + '/command'); }
     if (cec) { cec.connect(); client.subscribe(base + '/cec/command'); }
+    if (dolbyPopup) { dolbyPopup.connect(); client.subscribe(base + '/dolby_popup/command'); }
     if (controls) { controls.connect(); client.subscribe(base + '/settings/command'); }
     if (profiles) {
       profiles.connect(); client.subscribe(base + '/profiles/command');
@@ -234,11 +245,13 @@ function create(config, onHealth, dependencies) {
   client.on('subscribed', function (topic) {
     if (commands && topic === base + '/command') { commands.subscribed(); reportHealth('connected'); }
     if (cec && topic === base + '/cec/command') { cec.subscribed(); reportHealth('connected'); }
+    if (dolbyPopup && topic === base + '/dolby_popup/command') { dolbyPopup.subscribed(); reportHealth('connected'); }
     if (controls && topic === base + '/settings/command') controls.subscribed();
     if (profiles && topic === base + '/profiles/command') profiles.subscribed();
   });
   client.on('disconnect', function () {
-    online = false; if (commands) commands.disconnect(); if (cec) cec.disconnect(); reportHealth('disconnected');
+    online = false; if (commands) commands.disconnect(); if (cec) cec.disconnect();
+    if (dolbyPopup) dolbyPopup.disconnect(); reportHealth('disconnected');
     if (controls) controls.disconnect();
     if (profiles) profiles.disconnect();
   });
@@ -246,13 +259,14 @@ function create(config, onHealth, dependencies) {
     if (topic === settings.discovery_prefix + '/status' && message === 'online') announce();
     if (commands && topic === base + '/command') commands.receive(message, metadata);
     if (cec && topic === base + '/cec/command') cec.receive(message, metadata);
+    if (dolbyPopup && topic === base + '/dolby_popup/command') dolbyPopup.receive(message, metadata);
     if (controls && topic === base + '/settings/command') controls.receive(message, metadata);
     if (profiles && topic === base + '/profiles/command') profiles.receive(message, metadata);
     if (profiles && profiles.message) profiles.message(topic,message,metadata || {});
   });
   return {
     start: function () {
-      client.start(); if (cec) cec.start(); if (inventoryWatcher) inventoryWatcher.start();
+      client.start(); if (cec) cec.start(); if (dolbyPopup) dolbyPopup.start(); if (inventoryWatcher) inventoryWatcher.start();
       if (controls) controls.start(); refreshTimer = schedule(publish, 30000);
     },
     picture: function (value) { picture = value; observed(value); observeContext(); update(); },
@@ -268,6 +282,7 @@ function create(config, onHealth, dependencies) {
     stop: function (callback) {
       stopped = true; if (commands) commands.disconnect();
       if (cec) cec.stop();
+      if (dolbyPopup) dolbyPopup.stop();
       if (inventoryWatcher) inventoryWatcher.stop();
       if (controls) controls.stop();
       if (profiles) { if (profiles.stop) profiles.stop(); else profiles.disconnect(); }

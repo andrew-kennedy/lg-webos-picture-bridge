@@ -30,6 +30,7 @@ function create(deps) {
   var timer = null;
   var lastError = null;
   var reloadStatus = null;
+  var pendingReload = false;
   var forcedOff = false;
 
   function rootOnly() { if (proc.getuid() !== 0) throw new Error('CEC filter requires root'); }
@@ -108,6 +109,7 @@ function create(deps) {
       state.active = false;
       write(STATE, state, 384);
     }
+    pendingReload = false;
     if (list.length) model.checkOriginal(fs.readFileSync(model.TARGET));
     if (revokeError) throw revokeError;
   }
@@ -146,6 +148,7 @@ function create(deps) {
       return call('com.webos.service.tvpower/power/getPowerState', {}).state === 'Active';
     }
     reloadStatus = {};
+    pendingReload = false;
     policies.capabilities().inputs.forEach(function (input) {
       var appId = 'com.webos.app.' + input;
       reloadStatus[input] = 'next_launch';
@@ -172,8 +175,10 @@ function create(deps) {
         reloadStatus[input] = 'reopened';
       } catch (error) { /* Retain which phase failed; the filter itself remains active. */ }
     });
+    return reloadStatus;
   }
-  function ensure(policy) {
+  function ensure(policy, options) {
+    options = options || {};
     rootOnly();
     if (!fs.existsSync(APP_ROOT + '/appinfo.json') || !fs.existsSync(STATE_DIR + '/config.json')) {
       throw new Error('Configure the installed bridge before enabling the CEC filter');
@@ -210,7 +215,8 @@ function create(deps) {
       if (!owned(state)) throw new Error('CEC overlay verification failed');
       startWatchdog(state);
       renew(state.id, policy);
-      reloadHdmi();
+      if (options.deferReload) pendingReload = true;
+      else reloadHdmi();
     } catch (error) {
       if (owned(state)) restore(state.id);
       throw error;
@@ -238,10 +244,10 @@ function create(deps) {
       !result.enabled ? 'off' : !result.policy.rules.length ? 'no_rules' : result.lease_active ? 'active' : 'inactive';
     return result;
   }
-  function tick() {
+  function tick(options) {
     try {
       var policy = config().policy;
-      if (policy.enabled && policy.rules.length && !forcedOff) ensure(policy);
+      if (policy.enabled && policy.rules.length && !forcedOff) ensure(policy, options);
       else if (fs.existsSync(ROOT)) restore();
       lastError = null;
     } catch (error) {
@@ -249,9 +255,9 @@ function create(deps) {
       try { restore(); } catch (rollbackError) { lastError += '; ' + rollbackError.message; }
     }
   }
-  function start() {
-    tick();
-    if (!timer) timer = schedule(tick, 30000);
+  function start(options) {
+    tick(options);
+    if (!timer) timer = schedule(function () { tick(); }, 30000);
     if (timer && timer.unref) timer.unref();
   }
   function setPolicy(value) {
@@ -342,7 +348,10 @@ function create(deps) {
     }, WATCHDOG_INTERVAL);
   }
   return {start: start, tick: tick, snapshot: snapshot, setEnabled: setEnabled, setPolicy: setPolicy, applyCommand: applyCommand,
-    suspend: restore, remove: remove, watchdog: watchdog};
+    suspend: restore, remove: remove, watchdog: watchdog,
+    needsReload: function () { return pendingReload; },
+    flushReload: function () { return reloadHdmi(); },
+    markReloaded: function (status) { pendingReload = false; reloadStatus = status; }};
 }
 
 module.exports = {create: create, APP_ROOT: APP_ROOT, STATE_DIR: STATE_DIR, CONFIG: CONFIG,

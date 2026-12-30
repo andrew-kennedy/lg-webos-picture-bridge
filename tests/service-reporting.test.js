@@ -5,9 +5,11 @@ var fs = require('fs');
 var path = require('path');
 var vm = require('vm');
 
-function setup(config) {
+function setup(config, options) {
+  options = options || {};
   var methods = {};
-  var state = {config: config, submitted: true, mqttCalls: 0, webhookCalls: 0, webhookError: null, cecCalls: 0};
+  var state = {config: config, submitted: true, mqttCalls: 0, webhookCalls: 0, webhookError: null,
+    cecCalls: 0, dolbyCalls: 0, cecFlushes: 0, dolbyFlushes: 0, dolbyMarked: 0};
   var controller = {health: {mqtt: {state: 'connecting'}},
     refreshMqtt: function () { state.mqttCalls++; return state.submitted; },
     reconfigure: function (unused, callback) { callback(null); }};
@@ -23,7 +25,19 @@ function setup(config) {
     '/bridge/lib/health-store': {load: function () { return {}; }},
     '/bridge/lib/cec-guard': {create: function () { return {start: function () {},
       snapshot: function () { return {enabled: false}; },
+      needsReload: function () { return Boolean(options.cecReload); },
+      flushReload: function () { state.cecFlushes++; return {hdmi1: 'reopened'}; },
+      markReloaded: function () {},
       setEnabled: function () { state.cecCalls++; }}; }},
+    '/bridge/lib/dolby-popup-guard': {create: function () { return {start: function () {},
+      snapshot: function () { return {enabled: false}; },
+      needsReload: function () { return Boolean(options.dolbyReload); },
+      flushReload: function () { state.dolbyFlushes++; return {hdmi1: 'reopened'}; },
+      markReloaded: function () { state.dolbyMarked++; },
+      applyCommand: function (value) {
+        if (!value || typeof value.enabled !== 'boolean') throw new Error('Invalid policy');
+        state.dolbyCalls++;
+      }}; }},
     '/bridge/lib/ui-status': {build: function (value) { return {configured: Boolean(value)}; }},
     '/bridge/lib/webhook': {postJson: function (url, payload, callback) {
       state.webhookCalls++; assert.strictEqual(payload.event, 'pairing_test');
@@ -70,6 +84,16 @@ module.exports = function () {
   assert.strictEqual(service.cecCalls, 0);
   assert.strictEqual(service.call('setCecGuard', undefined, {enabled: true}).returnValue, true);
   assert.strictEqual(service.cecCalls, 1);
+  assert.strictEqual(service.call('setDolbyPopupGuard', 'untrusted.app', {enabled: true}).returnValue, false);
+  assert.strictEqual(service.dolbyCalls, 0, 'Dolby popup changes require the authorized TV app');
+  assert.strictEqual(service.call('setDolbyPopupGuard', undefined, {enabled: 'true'}).returnValue, false);
+  assert.strictEqual(service.call('setDolbyPopupGuard', undefined, {enabled: true}).returnValue, true);
+  assert.strictEqual(service.dolbyCalls, 1);
+
+  var coordinated = setup({transport: 'mqtt'}, {cecReload: true, dolbyReload: true});
+  assert.strictEqual(coordinated.cecFlushes, 1, 'Coordinated boot reload runs once when both guards mount');
+  assert.strictEqual(coordinated.dolbyFlushes, 0);
+  assert.strictEqual(coordinated.dolbyMarked, 1);
 
   service = setup({transport: 'both', callback_url: 'http://ha/test'});
   result = service.call('refreshReporting');

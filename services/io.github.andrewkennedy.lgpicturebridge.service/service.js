@@ -14,6 +14,7 @@ var healthStore = require(APP_ROOT + '/bridge/lib/health-store');
 var uiStatus = require(APP_ROOT + '/bridge/lib/ui-status');
 var webhook = require(APP_ROOT + '/bridge/lib/webhook');
 var cecGuard = require(APP_ROOT + '/bridge/lib/cec-guard').create();
+var dolbyPopupGuard = require(APP_ROOT + '/bridge/lib/dolby-popup-guard').create();
 var service = new Service(SERVICE_ID);
 var controller = null;
 
@@ -25,6 +26,7 @@ function statusSnapshot() {
   var status = uiStatus.build(loadConfig(), controller ? controller.health : healthStore.load(),
     Boolean(controller));
   status.cec_guard = cecGuard.snapshot();
+  status.dolby_popup_guard = dolbyPopupGuard.snapshot();
   return status;
 }
 
@@ -105,6 +107,16 @@ service.register('setCecGuard', function (message) {
   } catch (error) { respondError(message, error); }
 });
 
+service.register('setDolbyPopupGuard', function (message) {
+  if (!appIsAuthorized(message)) return;
+  try {
+    var payload = message.payload || {};
+    dolbyPopupGuard.applyCommand(payload);
+    if (controller) controller.refreshMqtt();
+    message.respond({returnValue: true, status: statusSnapshot()});
+  } catch (error) { respondError(message, error); }
+});
+
 service.register('configure', function (message) {
   var saved;
   if (!appIsAuthorized(message)) return;
@@ -139,7 +151,7 @@ service.register('configure', function (message) {
   if (controller) controller.reconfigure(saved, configured);
   else {
     try {
-      controller = bridge.start(service, {config: saved, cecGuard: cecGuard});
+      controller = bridge.start(service, {config: saved, cecGuard: cecGuard, dolbyPopupGuard: dolbyPopupGuard});
       configured(null);
     } catch (error) {
       configured(error);
@@ -188,8 +200,18 @@ service.register('refreshReporting', refreshReporting);
 service.register('testWebhook', refreshReporting);
 
 try {
-  cecGuard.start(); // Independently fail-open: never prevents the MQTT bridge from starting.
-  if (store.exists()) controller = bridge.start(service, {config: store.load(), cecGuard: cecGuard});
+  // Mount both optional inputcommon overlays before a single coordinated HDMI reload.
+  cecGuard.start({deferReload: true});
+  dolbyPopupGuard.start({deferReload: true});
+  var needCecReload = cecGuard.needsReload();
+  var needDolbyReload = dolbyPopupGuard.needsReload();
+  if (needCecReload || needDolbyReload) {
+    var reloadResult = needCecReload ? cecGuard.flushReload() : dolbyPopupGuard.flushReload();
+    if (needCecReload && needDolbyReload) dolbyPopupGuard.markReloaded(reloadResult);
+  }
+  if (store.exists()) {
+    controller = bridge.start(service, {config: store.load(), cecGuard: cecGuard, dolbyPopupGuard: dolbyPopupGuard});
+  }
 } catch (error) {
   process.stderr.write(new Date().toISOString() + ' Service startup failed: ' +
     (error.stack || error.message) + '\n');
